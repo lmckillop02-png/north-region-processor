@@ -3,7 +3,9 @@ from pathlib import Path
 B=Path(__BASE_DIR__); OUT=B/'dashboard_dataset_REVIEW_ONLY.json'
 HTML=Path(__DASHBOARD_HTML__)
 base=json.loads(re.search(r'const FALLBACK_DATA=(\{.*?\});\s*let DATA',HTML.read_text()).group(1))
-sales=json.load(open(B/'sales_extraction.json')); kpis=json.load(open(B/'kpi_extraction.json')); ctl=json.load(open(B/'regional_district_controls_TEST_ONLY.json')); fs=json.load(open(B/'fullscale_ytd_validation_TEST_ONLY.json'))
+sales=json.load(open(B/'sales_extraction.json')); kpis=json.load(open(B/'kpi_extraction.json')); ctl=json.load(open(B/'regional_district_controls_TEST_ONLY.json'))
+fs_path=B/'fullscale_ytd_validation_TEST_ONLY.json'
+fs=json.load(open(fs_path)) if fs_path.exists() else None
 # Update regional sales from fresh report controls.
 for p in ('wtd','mtd','ytd'):
  c=ctl['regionalControls']['sales'][p]; base['region'][f'{p}_ty']=int(c['ty']); base['region'][f'{p}_ly']=int(c['ly']); base['region'][f'{p}_growth']=round((c['ty']/c['ly']-1)*100,1)
@@ -53,22 +55,28 @@ for d in base['districts']:
   for metric,alias in [('shoecare_value','shoecare_value'),('shoecare_units','shoecare_units'),('accessories_value','accessories_value'),('accessories_units','accessories_units'),('socks_value','socks_value'),('socks_units','socks_units'),('imbox_units','imbox_units'),('ship_to_home_value','s2h_value'),('ship_to_home_units','s2h_units')]:
    b=src['metrics'][metric][p]; d[f'{alias}_{p}_ty']=b['ty']; d[f'{alias}_{p}_ly']=b['ly']
   d[f'shoecare_{p}']=src['metrics']['shoecare_mix'][p]['ty']; d[f'accessories_{p}']=src['metrics']['accessories_mix'][p]['ty']
-# Existing region feedback content refreshed from latest FullScale YTD validation.
-by={x['metric']:x for x in fs['regional_metrics']}
-for key,metric in [('satisfaction','Overall Satisfaction'),('friendliness','Friendliness of Colleagues'),('checkout','Speed of Checkout'),('assistance','Availability of Assistance')]:
- item=by[metric]
- base['survey'][key]=round(item['highly_satisfied_pct']*100,4) if item.get('highly_satisfied_pct') is not None else None
-base['survey']['count']=by['Overall Satisfaction']['responses']
-base['survey']['period']=fs['period']
-base['survey']['metrics']=[]; base['survey']['all_metrics']=[]
-for item in fs['regional_metrics']:
- metric={'name':item['metric'],'responses':item['responses'],'highly_satisfied_pct':round(item['highly_satisfied_pct']*100,4) if item.get('highly_satisfied_pct') is not None else None,'highly_satisfied_count':item.get('highly_satisfied_count_approx'),'response_type':item['type']}
- base['survey']['all_metrics'].append(metric)
- if item['type']=='rating': base['survey']['metrics'].append(metric)
+# Refresh feedback only when a FullScale YTD file is supplied. Never carry
+# forward old survey values into a new week's dataset when the source is absent.
+if fs:
+ by={x['metric']:x for x in fs['regional_metrics']}
+ for key,metric in [('satisfaction','Overall Satisfaction'),('friendliness','Friendliness of Colleagues'),('checkout','Speed of Checkout'),('assistance','Availability of Assistance')]:
+  item=by.get(metric)
+  base['survey'][key]=round(item['highly_satisfied_pct']*100,4) if item and item.get('highly_satisfied_pct') is not None else None
+ base['survey']['count']=by.get('Overall Satisfaction',{}).get('responses')
+ base['survey']['period']=fs['period']
+ base['survey']['metrics']=[]; base['survey']['all_metrics']=[]
+ for item in fs['regional_metrics']:
+  metric={'name':item['metric'],'responses':item['responses'],'highly_satisfied_pct':round(item['highly_satisfied_pct']*100,4) if item.get('highly_satisfied_pct') is not None else None,'highly_satisfied_count':item.get('highly_satisfied_count_approx'),'response_type':item['type']}
+  base['survey']['all_metrics'].append(metric)
+  if item['type']=='rating': base['survey']['metrics'].append(metric)
+else:
+ for key in ('satisfaction','friendliness','checkout','assistance','count','period'):
+  base['survey'][key]=None
+ base['survey']['metrics']=[]; base['survey']['all_metrics']=[]
 base['week']=sales['week']; base['reporting_date']=sales.get('periodEnding','')
 blockers=[{'code':'RECONCILIATION_OVER_TOLERANCE','report':x['report'],'period':x['period'].upper(),'side':x['side'].upper(),'variance':x['variance'],'tolerance':x['tolerance']} for x in ctl['reconciliation'] if x['status']!='PASS']
-base['validation']={'status':'TEST_ONLY_NOT_PUBLISHED','week':sales['week'],'store_count':len(base['stores']),'district_count':len(base['districts']),'fresh_regional_controls':True,'fresh_district_rollups':True,'fullscale_period':fs['period'],'blockers':blockers,'warnings':['District KPI values are calculated from store records; no district KPI totals are printed in these KPI PDFs.','Mix is weighted from summed metric value divided by summed sales.','FullScale is a YTD snapshot, not a Week 50-only result.']}
-base['data_notes']=['TEST ONLY — not published.','Regional control totals freshly extracted from each source PDF G. Total TY/LY rows.','District sales and KPI rollups freshly calculated from the 63 store records and validated district mapping.','No store values have been adjusted to force reconciliation.','FullScale is a YTD snapshot through 13 December 2026; Greeting is not present in the supplied file.']
+base['validation']={'status':'TEST_ONLY_NOT_PUBLISHED','week':sales['week'],'store_count':len(base['stores']),'district_count':len(base['districts']),'fresh_regional_controls':True,'fresh_district_rollups':True,'fullscale_period':fs['period'] if fs else None,'fullscale_present':bool(fs),'blockers':blockers,'warnings':['District KPI values are calculated from store records; no district KPI totals are printed in these KPI PDFs.','Mix is weighted from summed metric value divided by summed sales.','FullScale is a YTD snapshot, not a Week 50-only result.' if fs else 'No FullScale file supplied; survey fields are blank rather than carried forward from an earlier week.']}
+base['data_notes']=['TEST ONLY — not published.','Regional control totals freshly extracted from each source PDF G. Total TY/LY rows.','District sales and KPI rollups freshly calculated from the 63 store records and validated district mapping.','No store values have been adjusted to force reconciliation.',('FullScale is a YTD snapshot through 13 December 2026; Greeting is not present in the supplied file.' if fs else 'No FullScale CSV supplied in this batch; survey metrics are intentionally blank.')]
 assert len(base['stores'])==63 and len(base['districts'])==9
 assert sum(d['stores'] for d in base['districts'])==63
 assert all(d['wtd_ty'] is not None for d in base['districts'])
